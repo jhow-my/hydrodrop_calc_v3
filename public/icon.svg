@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Full-bleed dark industrial frame -->
+  <rect x="0" y="0" width="512" height="512" fill="#121212"/>
+  <!-- Architectural drafting hairline border -->
+  <rect x="28" y="28" width="456" height="456" fill="none" stroke="#3a3a3a" stroke-width="6"/>
+  <!-- Roof header and vertical dropper pipe -->
+  <path d="M96 132 H416" stroke="#ffffff" stroke-width="26" stroke-linecap="square"/>
+  <path d="M160 132 V396" stroke="#ffffff" stroke-width="26" stroke-linecap="square"/>
+  <!-- Floor zone branch ticks -->
+  <path d="M160 220 H226" stroke="#ffffff" stroke-width="18" stroke-linecap="square"/>
+  <path d="M160 304 H226" stroke="#ffffff" stroke-width="18" stroke-linecap="square"/>
+  <path d="M160 388 H248" stroke="#ffffff" stroke-width="18" stroke-linecap="square"/>
+  <!-- Vertical PRV valve bowtie symbol on riser -->
+  <rect x="126" y="242" width="68" height="44" fill="#121212"/>
+  <polygon points="129,243 191,243 160,264" fill="#f8f8f8"/>
+  <polygon points="129,285 191,285 160,264" fill="#f8f8f8"/>
+  <!-- Precision water drop glyph -->
+  <path d="M332 184 C332 184 260 272 260 328 C260 368.87 292.24 402 332 402 C371.76 402 404 368.87 404 328 C404 272 332 184 332 184 Z" fill="#f8f8f8"/>
+  <!-- Inner hydraulic highlight curve -->
+  <path d="M298 329 C298 349 313 365 333 365" fill="none" stroke="#121212" stroke-width="12" stroke-linecap="round"/>
+  <!-- Engineering accent square -->
+  <rect x="380" y="64" width="36" height="36" fill="#d90000"/>
+</svg>
