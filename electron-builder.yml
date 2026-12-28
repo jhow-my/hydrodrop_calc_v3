@@ -12,7 +12,9 @@ files:
   - "!dist/assets/aistudio/**/*"
   - electron/**/*
   - package.json
+  - "!node_modules/**/*"
 
+npmRebuild: false
 asar: true
 
 win:

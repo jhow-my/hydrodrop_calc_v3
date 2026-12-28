@@ -28,6 +28,10 @@ const packResult = spawnSync(
   {
     stdio: 'inherit',
     shell: isWin,
+    env: {
+      ...process.env,
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false',
+    },
   }
 );
 
