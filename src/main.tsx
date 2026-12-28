@@ -3,7 +3,11 @@ import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
-if ('serviceWorker' in navigator) {
+const isDesktopApp =
+  (window as unknown as {desktopApp?: {isDesktopApp?: boolean}}).desktopApp
+    ?.isDesktopApp === true;
+
+if (!isDesktopApp && 'serviceWorker' in navigator) {
   registerSW({
     immediate: true,
     onRegisterError(error) {

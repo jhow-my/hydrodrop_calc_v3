@@ -13,7 +13,11 @@ export function usePWAInstall() {
   const [isWindows, setIsWindows] = useState(false);
 
   useEffect(() => {
+    const isDesktopApp =
+      (window as unknown as { desktopApp?: { isDesktopApp?: boolean } })
+        .desktopApp?.isDesktopApp === true;
     const isStandalone =
+      isDesktopApp ||
       window.matchMedia('(display-mode: standalone)').matches ||
       window.matchMedia('(display-mode: window-controls-overlay)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;

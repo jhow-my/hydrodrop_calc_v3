@@ -6,7 +6,8 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
-  const base = process.env.VITE_BASE_PATH || '/';
+  const isElectron = process.env.ELECTRON_BUILD === 'true';
+  const base = isElectron ? './' : process.env.VITE_BASE_PATH || '/';
 
   return {
     base,
@@ -14,6 +15,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
+        disable: isElectron,
         registerType: 'autoUpdate',
         includeAssets: [
           'favicon.ico',

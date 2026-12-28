@@ -1,0 +1,44 @@
+appId: com.hydrodrop.calc
+productName: HydroDrop Calc
+copyright: HydroDrop Calc
+electronVersion: "45.8.2"
+
+directories:
+  output: release
+  buildResources: electron/resources
+
+files:
+  - dist/**/*
+  - "!dist/assets/aistudio/**/*"
+  - electron/**/*
+  - package.json
+
+asar: true
+
+win:
+  icon: electron/resources/icon.ico
+  executableName: HydroDropCalc
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  allowElevation: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: HydroDrop Calc
+  installerIcon: electron/resources/icon.ico
+  uninstallerIcon: electron/resources/icon.ico
+  installerHeaderIcon: electron/resources/icon.ico
+  deleteAppDataOnUninstall: false
+  artifactName: HydroDrop-Calc-Setup-${version}.exe
+
+portable:
+  artifactName: HydroDrop-Calc-Portable-${version}.exe
