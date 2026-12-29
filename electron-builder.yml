@@ -4,18 +4,21 @@ copyright: HydroDrop Calc
 electronVersion: "45.8.2"
 
 directories:
+  app: .electron-app
   output: release
   buildResources: electron/resources
 
 files:
-  - dist/**/*
-  - "!dist/assets/aistudio/**/*"
-  - electron/**/*
-  - package.json
-  - "!node_modules/**/*"
+  - "**/*"
 
 npmRebuild: false
 asar: true
+
+publish:
+  - provider: github
+    owner: jhow-my
+    repo: hydrodrop_calc_v3
+    releaseType: release
 
 win:
   icon: electron/resources/icon.ico

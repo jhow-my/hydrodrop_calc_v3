@@ -2,10 +2,18 @@ const { app, BrowserWindow, Menu, ipcMain, protocol, shell } = require('electron
 const fs = require('fs');
 const path = require('path');
 
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch {
+  // Optional in unpackaged dev runs without staging dependencies
+}
+
 const APP_SCHEME = 'app';
 const APP_HOST = 'hydrodrop';
 const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
 const DIST_DIR = path.join(__dirname, '..', 'dist');
+const RELEASES_URL = 'https://github.com/jhow-my/hydrodrop_calc_v3/releases';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -91,7 +99,8 @@ function registerAppProtocol() {
         status: 200,
         headers: {
           'Content-Type': contentType,
-          'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+          'Cache-Control':
+            ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
         },
       });
     } catch (error) {
@@ -101,8 +110,158 @@ function registerAppProtocol() {
   });
 }
 
+function sendUpdateStatus(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('updater:status', payload);
+  }
+}
+
+function normalizeReleaseNotes(notes) {
+  if (!notes) return '';
+  if (typeof notes === 'string') {
+    return notes.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  if (Array.isArray(notes)) {
+    return notes
+      .map((entry) => {
+        const noteText =
+          entry && typeof entry.note === 'string'
+            ? entry.note.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+            : '';
+        return entry && entry.version ? `${entry.version}: ${noteText}` : noteText;
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
+function setupAutoUpdater() {
+  if (!autoUpdater) return;
+
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.disableWebInstaller = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    sendUpdateStatus({ status: 'checking', currentVersion: app.getVersion() });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdateStatus({
+      status: 'available',
+      currentVersion: app.getVersion(),
+      version: info?.version || '',
+      releaseDate: info?.releaseDate || '',
+      releaseNotes: normalizeReleaseNotes(info?.releaseNotes),
+    });
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    sendUpdateStatus({
+      status: 'not-available',
+      currentVersion: app.getVersion(),
+      version: info?.version || app.getVersion(),
+    });
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    sendUpdateStatus({
+      status: 'downloading',
+      currentVersion: app.getVersion(),
+      percent: Math.round((progress?.percent || 0) * 10) / 10,
+      transferred: progress?.transferred || 0,
+      total: progress?.total || 0,
+      bytesPerSecond: progress?.bytesPerSecond || 0,
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    sendUpdateStatus({
+      status: 'downloaded',
+      currentVersion: app.getVersion(),
+      version: info?.version || '',
+    });
+  });
+
+  autoUpdater.on('error', (error) => {
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    sendUpdateStatus({
+      status: 'error',
+      currentVersion: app.getVersion(),
+      message: rawMsg.split('\n')[0].slice(0, 260),
+    });
+  });
+}
+
 function registerDesktopIpcHandlers() {
   ipcMain.handle('desktop:get-version', () => app.getVersion());
+
+  ipcMain.handle('updater:check', async () => {
+    if (process.env.PORTABLE_EXECUTABLE_DIR) {
+      sendUpdateStatus({
+        status: 'portable',
+        currentVersion: app.getVersion(),
+      });
+      return { ok: false, reason: 'portable' };
+    }
+    if (!app.isPackaged) {
+      sendUpdateStatus({
+        status: 'error',
+        currentVersion: app.getVersion(),
+        message: 'Auto-update checks only run in the installed Windows app.',
+      });
+      return { ok: false, reason: 'unpackaged' };
+    }
+    if (!autoUpdater) {
+      sendUpdateStatus({
+        status: 'error',
+        currentVersion: app.getVersion(),
+        message: 'Updater module is not included in this build.',
+      });
+      return { ok: false, reason: 'missing-updater' };
+    }
+    try {
+      await autoUpdater.checkForUpdates();
+      return { ok: true };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      sendUpdateStatus({
+        status: 'error',
+        currentVersion: app.getVersion(),
+        message: msg.split('\n')[0].slice(0, 260),
+      });
+      return { ok: false, reason: 'error' };
+    }
+  });
+
+  ipcMain.handle('updater:download', async () => {
+    if (!autoUpdater) return { ok: false };
+    try {
+      await autoUpdater.downloadUpdate();
+      return { ok: true };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      sendUpdateStatus({
+        status: 'error',
+        currentVersion: app.getVersion(),
+        message: msg.split('\n')[0].slice(0, 260),
+      });
+      return { ok: false };
+    }
+  });
+
+  ipcMain.on('updater:install', () => {
+    if (autoUpdater) {
+      setImmediate(() => {
+        autoUpdater.quitAndInstall(false, true);
+      });
+    }
+  });
+
+  ipcMain.on('updater:open-releases', () => {
+    shell.openExternal(RELEASES_URL);
+  });
 
   ipcMain.on('desktop:print', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -231,6 +390,7 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     registerAppProtocol();
+    setupAutoUpdater();
     registerDesktopIpcHandlers();
     createMainWindow();
 

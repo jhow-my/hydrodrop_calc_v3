@@ -37,13 +37,18 @@ jobs:
           name: HydroDrop-Calc-Windows-x64
           path: |
             release/HydroDrop-Calc-Setup-*.exe
+            release/HydroDrop-Calc-Setup-*.exe.blockmap
             release/HydroDrop-Calc-Portable-*.exe
+            release/latest.yml
           if-no-files-found: error
 
-      - name: Attach .exe installers to GitHub Release (on version tags)
+      - name: Attach .exe installers and update metadata to GitHub Release (on version tags)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
           files: |
             release/HydroDrop-Calc-Setup-*.exe
+            release/HydroDrop-Calc-Setup-*.exe.blockmap
             release/HydroDrop-Calc-Portable-*.exe
+            release/latest.yml

@@ -2,6 +2,7 @@ node_modules/
 build/
 dist/
 release/
+.electron-app/
 coverage/
 .DS_Store
 *.log

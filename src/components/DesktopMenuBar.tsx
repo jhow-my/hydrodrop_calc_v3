@@ -8,6 +8,7 @@ import {
   Keyboard,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Undo2,
@@ -18,7 +19,13 @@ import {
   FloorInputRow,
   SystemCalculationResult,
 } from '../types/hydraulics';
-import { DesktopEditAction, getDesktopBridge } from '../types/desktop';
+import {
+  DesktopEditAction,
+  UpdateStatusEvent,
+  UpdateStatusState,
+  getDesktopBridge,
+} from '../types/desktop';
+import { UpdateModal } from './UpdateModal';
 import {
   ImportedProjectState,
   exportProjectToCsv,
@@ -150,6 +157,9 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
   const [openMenuId, setOpenMenuId] = useState<MenuDefinition['id'] | null>(null);
   const [showAbout, setShowAbout] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showUpdates, setShowUpdates] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusState>('idle');
+  const [updateInfo, setUpdateInfo] = useState<UpdateStatusEvent | null>(null);
   const [appVersion, setAppVersion] = useState('1.0.0');
 
   const barRef = useRef<HTMLDivElement>(null);
@@ -165,6 +175,44 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
         .catch(() => {});
     }
   }, [isDesktop, bridge]);
+
+  useEffect(() => {
+    if (!isDesktop || !bridge?.onUpdateStatus) return;
+    return bridge.onUpdateStatus((payload) => {
+      setUpdateStatus(payload.status);
+      setUpdateInfo(payload);
+      if (payload.currentVersion) {
+        setAppVersion(payload.currentVersion);
+      }
+      if (payload.status === 'downloaded') {
+        onNotify(
+          `Update v${payload.version || ''} downloaded — ready to install.`,
+          'success'
+        );
+      }
+    });
+  }, [isDesktop, bridge, onNotify]);
+
+  const handleCheckForUpdates = useCallback(() => {
+    setShowUpdates(true);
+    if (!isDesktop || !bridge?.checkForUpdates) return;
+    setUpdateStatus('checking');
+    bridge.checkForUpdates().catch(() => {});
+  }, [isDesktop, bridge]);
+
+  const handleDownloadUpdate = useCallback(() => {
+    if (!isDesktop || !bridge?.downloadUpdate) return;
+    setUpdateStatus('downloading');
+    bridge.downloadUpdate().catch(() => {});
+  }, [isDesktop, bridge]);
+
+  const handleInstallUpdate = useCallback(() => {
+    bridge?.installUpdate?.();
+  }, [bridge]);
+
+  const handleOpenReleases = useCallback(() => {
+    bridge?.openReleasesPage?.();
+  }, [bridge]);
 
   const handleTriggerOpenFile = useCallback(() => {
     fileInputRef.current?.click();
@@ -547,6 +595,16 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
           { type: 'separator', id: 'sep-help-1' },
           {
             type: 'item',
+            id: 'check-updates',
+            label:
+              updateStatus === 'downloaded'
+                ? 'Restart to Install Update…'
+                : 'Check for Updates…',
+            icon: <RefreshCw className="w-3.5 h-3.5" />,
+            onSelect: handleCheckForUpdates,
+          },
+          {
+            type: 'item',
             id: 'about',
             label: 'About HydroDrop Calc…',
             icon: <Info className="w-3.5 h-3.5" />,
@@ -561,6 +619,7 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
       canRedo,
       canUndo,
       floors.length,
+      handleCheckForUpdates,
       handleEditAction,
       handleExportCalcExcel,
       handleExportCsv,
@@ -581,6 +640,7 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
       onOpenTemplates,
       onRedo,
       onUndo,
+      updateStatus,
     ]
   );
 
@@ -710,18 +770,19 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
     onUndo,
   ]);
 
-  // Close About / Shortcuts dialogs on Escape
+  // Close About / Shortcuts / Updates dialogs on Escape
   useEffect(() => {
-    if (!showAbout && !showShortcuts) return;
+    if (!showAbout && !showShortcuts && !showUpdates) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setShowAbout(false);
         setShowShortcuts(false);
+        setShowUpdates(false);
       }
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [showAbout, showShortcuts]);
+  }, [showAbout, showShortcuts, showUpdates]);
 
   return (
     <>
@@ -963,6 +1024,19 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
           </div>
         </div>
       )}
+      {/* Check for Updates Modal */}
+      <UpdateModal
+        isOpen={showUpdates}
+        isDesktop={isDesktop}
+        currentVersion={appVersion}
+        status={updateStatus}
+        info={updateInfo}
+        onCheck={handleCheckForUpdates}
+        onDownload={handleDownloadUpdate}
+        onInstall={handleInstallUpdate}
+        onOpenReleases={handleOpenReleases}
+        onClose={() => setShowUpdates(false)}
+      />
     </>
   );
 };
