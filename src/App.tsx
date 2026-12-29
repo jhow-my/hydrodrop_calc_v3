@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { calculateTotalLuFromAppliances } from './data/appliances';
 import { BUILDING_PRESETS } from './data/pipeSpecs';
 import {
@@ -40,6 +40,7 @@ import { FooterFormulaBar } from './components/FooterFormulaBar';
 import { DisclaimerModal } from './components/DisclaimerModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { DesktopMenuBar } from './components/DesktopMenuBar';
 import {
   acknowledgeDisclaimer,
   hasAcknowledgedDisclaimer,
@@ -47,6 +48,19 @@ import {
 
 type ActiveView = 'inputs' | 'schematic' | 'pressure' | 'schedule';
 
+interface ProjectSnapshot {
+  activePresetId: string;
+  parameters: DesignParameters;
+  floors: FloorInputRow[];
+}
+
+interface ToastState {
+  message: string;
+  tone: 'success' | 'error' | 'info';
+}
+
+const MAX_HISTORY_STEPS = 40;
+const HISTORY_COALESCE_MS = 600;
 const DEFAULT_PRESET = BUILDING_PRESETS[0];
 
 export function App() {
@@ -70,6 +84,131 @@ export function App() {
   const [isDisclaimerOpen, setIsDisclaimerOpen] = useState<boolean>(
     () => !hasAcknowledgedDisclaimer()
   );
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [historyMeta, setHistoryMeta] = useState({ canUndo: false, canRedo: false });
+
+  const toastTimerRef = useRef<number | null>(null);
+  const pastRef = useRef<ProjectSnapshot[]>([]);
+  const futureRef = useRef<ProjectSnapshot[]>([]);
+  const lastSnapshotRef = useRef<ProjectSnapshot>({
+    activePresetId: DEFAULT_PRESET.id,
+    parameters: cloneParameters(DEFAULT_PRESET.parameters),
+    floors: DEFAULT_PRESET.floors.map(cloneFloorRow),
+  });
+  const lastSerializedRef = useRef<string>('');
+  const lastPushTimeRef = useRef<number>(0);
+  const skipNextHistoryRef = useRef<boolean>(false);
+  const forceHistoryBreakRef = useRef<boolean>(false);
+
+  const notify = useCallback(
+    (message: string, tone: 'success' | 'error' | 'info' = 'info') => {
+      setToast({ message, tone });
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 3200);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const serialized = JSON.stringify({ parameters, floors });
+    if (!lastSerializedRef.current) {
+      lastSerializedRef.current = serialized;
+      return;
+    }
+    if (serialized === lastSerializedRef.current) {
+      return;
+    }
+
+    const currentSnapshot: ProjectSnapshot = {
+      activePresetId,
+      parameters: cloneParameters(parameters),
+      floors: floors.map(cloneFloorRow),
+    };
+
+    if (skipNextHistoryRef.current) {
+      skipNextHistoryRef.current = false;
+      forceHistoryBreakRef.current = false;
+      lastSnapshotRef.current = currentSnapshot;
+      lastSerializedRef.current = serialized;
+      setHistoryMeta({
+        canUndo: pastRef.current.length > 0,
+        canRedo: futureRef.current.length > 0,
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const shouldPush =
+      forceHistoryBreakRef.current ||
+      now - lastPushTimeRef.current > HISTORY_COALESCE_MS;
+
+    if (shouldPush) {
+      pastRef.current = [
+        ...pastRef.current.slice(-(MAX_HISTORY_STEPS - 1)),
+        lastSnapshotRef.current,
+      ];
+      lastPushTimeRef.current = now;
+    }
+    forceHistoryBreakRef.current = false;
+    futureRef.current = [];
+    lastSnapshotRef.current = currentSnapshot;
+    lastSerializedRef.current = serialized;
+    setHistoryMeta({
+      canUndo: pastRef.current.length > 0,
+      canRedo: false,
+    });
+  }, [activePresetId, parameters, floors]);
+
+  const handleUndo = useCallback(() => {
+    if (pastRef.current.length === 0) return;
+    const previous = pastRef.current[pastRef.current.length - 1];
+    pastRef.current = pastRef.current.slice(0, -1);
+    futureRef.current = [
+      lastSnapshotRef.current,
+      ...futureRef.current.slice(0, MAX_HISTORY_STEPS - 1),
+    ];
+    skipNextHistoryRef.current = true;
+    setActivePresetId(previous.activePresetId);
+    setParameters(cloneParameters(previous.parameters));
+    setFloors(previous.floors.map(cloneFloorRow));
+    setHistoryMeta({
+      canUndo: pastRef.current.length > 0,
+      canRedo: futureRef.current.length > 0,
+    });
+    notify('Undid last change.', 'info');
+  }, [notify]);
+
+  const handleRedo = useCallback(() => {
+    if (futureRef.current.length === 0) return;
+    const next = futureRef.current[0];
+    futureRef.current = futureRef.current.slice(1);
+    pastRef.current = [
+      ...pastRef.current.slice(-(MAX_HISTORY_STEPS - 1)),
+      lastSnapshotRef.current,
+    ];
+    skipNextHistoryRef.current = true;
+    setActivePresetId(next.activePresetId);
+    setParameters(cloneParameters(next.parameters));
+    setFloors(next.floors.map(cloneFloorRow));
+    setHistoryMeta({
+      canUndo: pastRef.current.length > 0,
+      canRedo: futureRef.current.length > 0,
+    });
+    notify('Redid change.', 'info');
+  }, [notify]);
 
   const handleCloseDisclaimer = () => {
     acknowledgeDisclaimer();
@@ -250,6 +389,7 @@ export function App() {
   const handleSelectPreset = (presetId: string) => {
     const found = BUILDING_PRESETS.find((p) => p.id === presetId);
     if (!found) return;
+    forceHistoryBreakRef.current = true;
     setActivePresetId(found.id);
     setParameters(cloneParameters(found.parameters));
     setFloors(found.floors.map(cloneFloorRow));
@@ -257,7 +397,28 @@ export function App() {
     setIsAddPrvMode(false);
   };
 
+  const handleNewProject = useCallback(() => {
+    forceHistoryBreakRef.current = true;
+    setActivePresetId(DEFAULT_PRESET.id);
+    setParameters(cloneParameters(DEFAULT_PRESET.parameters));
+    setFloors(DEFAULT_PRESET.floors.map(cloneFloorRow));
+    setSelectedRiser(null);
+    setIsAddPrvMode(false);
+    setActiveView('inputs');
+    notify('Started new blank project.', 'success');
+  }, [notify]);
+
+  const handleClearFloors = useCallback(() => {
+    if (floors.length === 0) return;
+    forceHistoryBreakRef.current = true;
+    setFloors([]);
+    setSelectedRiser(null);
+    setIsAddPrvMode(false);
+    notify('Cleared all floors (Ctrl+Z to undo).', 'info');
+  }, [floors.length, notify]);
+
   const handleImportProject = (imported: ImportedProjectState) => {
+    forceHistoryBreakRef.current = true;
     setActivePresetId(CUSTOM_PRESET_ID);
     setParameters(cloneParameters(imported.parameters));
     setFloors(imported.floors.map(cloneFloorRow));
@@ -382,6 +543,28 @@ export function App() {
 
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-[#f8f8f8] text-[#121212] lg:overflow-hidden">
+      {/* Shared Desktop Menu Bar (visible identically in AI Studio Preview & installed Windows .exe) */}
+      <DesktopMenuBar
+        activeView={activeView}
+        parameters={parameters}
+        floors={floors}
+        calcResult={calcResult}
+        canUndo={historyMeta.canUndo}
+        canRedo={historyMeta.canRedo}
+        onChangeView={setActiveView}
+        onNewProject={handleNewProject}
+        onOpenTemplates={() => setIsPresetsOpen(true)}
+        onImportProject={handleImportProject}
+        onClearFloors={handleClearFloors}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onOpenApplianceUnits={() => setIsApplianceUnitsOpen(true)}
+        onOpenPipeSpecs={() => setIsSpecsOpen(true)}
+        onOpenReportPreview={() => setIsPreviewOpen(true)}
+        onOpenDisclaimer={handleOpenDisclaimer}
+        onNotify={notify}
+      />
+
       {/* Strict 3-Zone Top Navigation Bar */}
       <header className="sticky top-0 z-30 flex items-center justify-between gap-8 px-4 lg:px-5 py-2.5 bg-white border-b-2 border-[#121212] shrink-0">
         {/* Zone 1: Single Brand Wordmark */}
@@ -598,6 +781,24 @@ export function App() {
         isFirstUseNotice={isFirstUseDisclaimer}
         onAcknowledgeAndClose={handleCloseDisclaimer}
       />
+
+      {/* Action Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="app-toast"
+          className={`fixed bottom-10 right-4 z-50 px-3 py-1.5 font-mono text-[10px] font-medium shadow-lg border-2 ${
+            toast.tone === 'error'
+              ? 'bg-[#d90000] text-white border-[#121212]'
+              : toast.tone === 'success'
+              ? 'bg-[#121212] text-white border-[#15803d]'
+              : 'bg-[#121212] text-white border-[#404040]'
+          }`}
+        >
+          {toast.message}
+        </div>
+      )}
 
       {/* Offline Status Toast */}
       <OfflineIndicator />

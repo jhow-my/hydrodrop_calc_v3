@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, protocol, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, protocol, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -101,72 +101,58 @@ function registerAppProtocol() {
   });
 }
 
-function buildAppMenu() {
-  const template = [
-    {
-      label: 'File',
-      submenu: [
-        {
-          label: 'Print',
-          accelerator: 'CmdOrCtrl+P',
-          click: () => {
-            if (mainWindow) {
-              mainWindow.webContents.print();
-            }
-          },
-        },
-        { type: 'separator' },
-        { role: 'quit', label: 'Exit' },
-      ],
-    },
-    {
-      label: 'Edit',
-      submenu: [
-        { role: 'undo' },
-        { role: 'redo' },
-        { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
-        { role: 'selectAll' },
-      ],
-    },
-    {
-      label: 'View',
-      submenu: [
-        { role: 'reload' },
-        { role: 'forceReload' },
-        { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
-        { type: 'separator' },
-        { role: 'togglefullscreen' },
-        { type: 'separator' },
-        { role: 'toggleDevTools' },
-      ],
-    },
-    {
-      label: 'Help',
-      submenu: [
-        {
-          label: 'About HydroDrop Calc',
-          click: () => {
-            dialog.showMessageBox(mainWindow, {
-              type: 'info',
-              title: 'About HydroDrop Calc',
-              message: 'HydroDrop Calc',
-              detail:
-                `Version ${app.getVersion()}\n\nOffline Windows desktop edition for high-rise domestic cold water dropper sizing, loading unit flow conversion, and PRV zoning calculations.`,
-              buttons: ['OK'],
-            });
-          },
-        },
-      ],
-    },
-  ];
+function registerDesktopIpcHandlers() {
+  ipcMain.handle('desktop:get-version', () => app.getVersion());
 
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  ipcMain.on('desktop:print', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.print();
+    }
+  });
+
+  ipcMain.on('desktop:quit', () => {
+    app.quit();
+  });
+
+  ipcMain.on('desktop:reload', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.reload();
+    }
+  });
+
+  ipcMain.on('desktop:toggle-fullscreen', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setFullScreen(!mainWindow.isFullScreen());
+    }
+  });
+
+  ipcMain.on('desktop:toggle-devtools', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.toggleDevTools();
+    }
+  });
+
+  ipcMain.on('desktop:zoom', (_event, direction) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const wc = mainWindow.webContents;
+    const current = wc.getZoomLevel();
+    if (direction === 'in') {
+      wc.setZoomLevel(Math.min(current + 0.5, 4));
+    } else if (direction === 'out') {
+      wc.setZoomLevel(Math.max(current - 0.5, -3));
+    } else if (direction === 'reset') {
+      wc.setZoomLevel(0);
+    }
+  });
+
+  ipcMain.on('desktop:edit', (_event, action) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const wc = mainWindow.webContents;
+    if (action === 'cut') wc.cut();
+    else if (action === 'copy') wc.copy();
+    else if (action === 'paste') wc.paste();
+    else if (action === 'selectAll') wc.selectAll();
+  });
 }
 
 function getWindowIconPath() {
@@ -187,6 +173,7 @@ function createMainWindow() {
     title: 'HydroDrop Calc',
     backgroundColor: '#f8f8f8',
     icon: getWindowIconPath(),
+    autoHideMenuBar: true,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -242,8 +229,9 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
     registerAppProtocol();
-    buildAppMenu();
+    registerDesktopIpcHandlers();
     createMainWindow();
 
     app.on('activate', () => {

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { getDesktopBridge } from '../types/desktop';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -13,9 +14,7 @@ export function usePWAInstall() {
   const [isWindows, setIsWindows] = useState(false);
 
   useEffect(() => {
-    const isDesktopApp =
-      (window as unknown as { desktopApp?: { isDesktopApp?: boolean } })
-        .desktopApp?.isDesktopApp === true;
+    const isDesktopApp = getDesktopBridge()?.isDesktopApp === true;
     const isStandalone =
       isDesktopApp ||
       window.matchMedia('(display-mode: standalone)').matches ||

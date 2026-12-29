@@ -2,10 +2,9 @@ import {createRoot} from 'react-dom/client';
 import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+import {getDesktopBridge} from './types/desktop';
 
-const isDesktopApp =
-  (window as unknown as {desktopApp?: {isDesktopApp?: boolean}}).desktopApp
-    ?.isDesktopApp === true;
+const isDesktopApp = getDesktopBridge()?.isDesktopApp === true;
 
 if (!isDesktopApp && 'serviceWorker' in navigator) {
   registerSW({
