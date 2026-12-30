@@ -24,6 +24,25 @@ export interface UpdateStatusEvent {
   message?: string;
 }
 
+export interface SaveDialogResult {
+  canceled: boolean;
+  filePath?: string;
+  name?: string;
+  format?: 'xlsx' | 'json';
+}
+
+export interface OpenDialogResult {
+  canceled: boolean;
+  filePath?: string;
+  name?: string;
+  bytes?: Uint8Array;
+}
+
+export interface WriteFileResult {
+  ok: boolean;
+  error?: string;
+}
+
 export interface DesktopAppBridge {
   isDesktopApp: boolean;
   platform: string;
@@ -35,6 +54,12 @@ export interface DesktopAppBridge {
   toggleDevTools?: () => void;
   zoom?: (direction: DesktopZoomDirection) => void;
   editAction?: (action: DesktopEditAction) => void;
+  showSaveDialog?: (defaultName?: string) => Promise<SaveDialogResult>;
+  showOpenDialog?: () => Promise<OpenDialogResult>;
+  writeFile?: (
+    filePath: string,
+    data: Uint8Array | string
+  ) => Promise<WriteFileResult>;
   checkForUpdates?: () => Promise<{ ok: boolean; reason?: string }>;
   downloadUpdate?: () => Promise<{ ok: boolean }>;
   installUpdate?: () => void;

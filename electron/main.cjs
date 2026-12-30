@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, protocol, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -196,6 +196,74 @@ function setupAutoUpdater() {
 
 function registerDesktopIpcHandlers() {
   ipcMain.handle('desktop:get-version', () => app.getVersion());
+
+  ipcMain.handle('file:save-dialog', async (_event, defaultName) => {
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Save Project As',
+      defaultPath: defaultName || 'HydroDrop_Project.xlsx',
+      filters: [
+        { name: 'Excel Workbook (*.xlsx)', extensions: ['xlsx'] },
+        { name: 'JSON Project Template (*.json)', extensions: ['json'] },
+      ],
+    });
+    if (result.canceled || !result.filePath) {
+      return { canceled: true };
+    }
+    const ext = path.extname(result.filePath).toLowerCase();
+    const format = ext === '.json' ? 'json' : 'xlsx';
+    return {
+      canceled: false,
+      filePath: result.filePath,
+      name: path.basename(result.filePath),
+      format,
+    };
+  });
+
+  ipcMain.handle('file:open-dialog', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Open Project File',
+      properties: ['openFile'],
+      filters: [
+        {
+          name: 'HydroDrop Projects',
+          extensions: ['xlsx', 'xls', 'json', 'csv'],
+        },
+        { name: 'Excel Workbook (*.xlsx, *.xls)', extensions: ['xlsx', 'xls'] },
+        { name: 'JSON Project Template (*.json)', extensions: ['json'] },
+        { name: 'CSV Floor Data (*.csv)', extensions: ['csv'] },
+      ],
+    });
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+      return { canceled: true };
+    }
+    const filePath = result.filePaths[0];
+    const buffer = await fs.promises.readFile(filePath);
+    return {
+      canceled: false,
+      filePath,
+      name: path.basename(filePath),
+      bytes: new Uint8Array(buffer),
+    };
+  });
+
+  ipcMain.handle('file:write', async (_event, filePath, data) => {
+    try {
+      if (typeof filePath !== 'string' || !filePath.trim()) {
+        return { ok: false, error: 'Invalid file path.' };
+      }
+      if (typeof data === 'string') {
+        await fs.promises.writeFile(filePath, data, 'utf8');
+      } else {
+        await fs.promises.writeFile(filePath, Buffer.from(data));
+      }
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  });
 
   ipcMain.handle('updater:check', async () => {
     if (process.env.PORTABLE_EXECUTABLE_DIR) {

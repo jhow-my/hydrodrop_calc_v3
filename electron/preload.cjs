@@ -11,6 +11,10 @@ contextBridge.exposeInMainWorld('desktopApp', {
   toggleDevTools: () => ipcRenderer.send('desktop:toggle-devtools'),
   zoom: (direction) => ipcRenderer.send('desktop:zoom', direction),
   editAction: (action) => ipcRenderer.send('desktop:edit', action),
+  showSaveDialog: (defaultName) =>
+    ipcRenderer.invoke('file:save-dialog', defaultName),
+  showOpenDialog: () => ipcRenderer.invoke('file:open-dialog'),
+  writeFile: (filePath, data) => ipcRenderer.invoke('file:write', filePath, data),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
   downloadUpdate: () => ipcRenderer.invoke('updater:download'),
   installUpdate: () => ipcRenderer.send('updater:install'),

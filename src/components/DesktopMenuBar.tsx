@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  FileSpreadsheet,
   FileText,
   FolderOpen,
   Info,
@@ -10,6 +9,7 @@ import {
   Redo2,
   RefreshCw,
   RotateCcw,
+  Save,
   Trash2,
   Undo2,
   X,
@@ -26,12 +26,16 @@ import {
   getDesktopBridge,
 } from '../types/desktop';
 import { UpdateModal } from './UpdateModal';
+import { SaveAsModal } from './SaveAsModal';
 import {
   ImportedProjectState,
+  ProjectFileFormat,
+  downloadProjectFile,
   exportProjectToCsv,
-  exportProjectToExcel,
-  exportProjectToJson,
+  getDefaultProjectBaseName,
   importProjectFromExcel,
+  serializeProjectToExcelBytes,
+  serializeProjectToJsonText,
 } from '../utils/projectExcel';
 import {
   exportCalculationToExcel,
@@ -39,6 +43,13 @@ import {
 } from '../utils/exportReport';
 
 export type WorkspaceView = 'inputs' | 'schematic' | 'pressure' | 'schedule';
+
+export interface ActiveProjectFile {
+  path?: string;
+  handle?: FileSystemFileHandle;
+  name: string;
+  format: ProjectFileFormat;
+}
 
 interface MenuItemAction {
   type: 'item';
@@ -72,21 +83,39 @@ export interface DesktopMenuBarProps {
   parameters: DesignParameters;
   floors: FloorInputRow[];
   calcResult: SystemCalculationResult;
+  currentFile: ActiveProjectFile | null;
+  isDirty: boolean;
   canUndo: boolean;
   canRedo: boolean;
   onChangeView: (view: WorkspaceView) => void;
   onNewProject: () => void;
   onOpenTemplates: () => void;
-  onImportProject: (imported: ImportedProjectState) => void;
+  onImportProject: (
+    imported: ImportedProjectState,
+    fileMeta: ActiveProjectFile | null
+  ) => void;
+  onMarkFileSaved: (fileMeta: ActiveProjectFile) => void;
   onClearFloors: () => void;
   onUndo: () => void;
   onRedo: () => void;
-  onOpenApplianceUnits: () => void;
-  onOpenPipeSpecs: () => void;
   onOpenReportPreview: () => void;
   onOpenDisclaimer: () => void;
   onNotify: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
+
+interface BrowserSavePickerOptions {
+  suggestedName?: string;
+  types?: Array<{
+    description?: string;
+    accept: Record<string, string[]>;
+  }>;
+}
+
+type WindowWithSavePicker = Window & {
+  showSaveFilePicker?: (
+    options?: BrowserSavePickerOptions
+  ) => Promise<FileSystemFileHandle>;
+};
 
 const SHORTCUT_GROUPS: Array<{
   title: string;
@@ -97,7 +126,8 @@ const SHORTCUT_GROUPS: Array<{
     items: [
       { keys: 'Ctrl + N', desc: 'New blank project' },
       { keys: 'Ctrl + O', desc: 'Open project file (.xlsx / .json / .csv)' },
-      { keys: 'Ctrl + S', desc: 'Save project as Excel (.xlsx)' },
+      { keys: 'Ctrl + S', desc: 'Save project' },
+      { keys: 'Ctrl + Shift + S', desc: 'Save project as…' },
       { keys: 'Ctrl + P', desc: 'Print active view' },
       { keys: 'Ctrl + Shift + P', desc: 'Preview calculation report' },
     ],
@@ -131,22 +161,35 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+function getFormatFromFilename(name: string): ProjectFileFormat | null {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.json')) return 'json';
+  if (lower.endsWith('.xlsx')) return 'xlsx';
+  return null;
+}
+
+function ensureExtension(filename: string, format: ProjectFileFormat): string {
+  const stripped = filename.trim().replace(/\.(xlsx|json)$/i, '');
+  return `${stripped || 'HydroDrop_Project'}.${format}`;
+}
+
 export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
   activeView,
   parameters,
   floors,
   calcResult,
+  currentFile,
+  isDirty,
   canUndo,
   canRedo,
   onChangeView,
   onNewProject,
   onOpenTemplates,
   onImportProject,
+  onMarkFileSaved,
   onClearFloors,
   onUndo,
   onRedo,
-  onOpenApplianceUnits,
-  onOpenPipeSpecs,
   onOpenReportPreview,
   onOpenDisclaimer,
   onNotify,
@@ -158,9 +201,10 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
   const [showAbout, setShowAbout] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showUpdates, setShowUpdates] = useState(false);
+  const [showSaveAsModal, setShowSaveAsModal] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusState>('idle');
   const [updateInfo, setUpdateInfo] = useState<UpdateStatusEvent | null>(null);
-  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [appVersion, setAppVersion] = useState('1.0.1');
 
   const barRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -214,9 +258,228 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
     bridge?.openReleasesPage?.();
   }, [bridge]);
 
-  const handleTriggerOpenFile = useCallback(() => {
+  const writeToBrowserHandle = useCallback(
+    async (
+      handle: FileSystemFileHandle,
+      format: ProjectFileFormat
+    ): Promise<void> => {
+      const writable = await handle.createWritable();
+      if (format === 'xlsx') {
+        const bytes = serializeProjectToExcelBytes(parameters, floors, calcResult);
+        const copy = bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength
+        ) as ArrayBuffer;
+        await writable.write(copy);
+      } else {
+        const text = serializeProjectToJsonText(parameters, floors);
+        await writable.write(text);
+      }
+      await writable.close();
+    },
+    [parameters, floors, calcResult]
+  );
+
+  const writeToDesktopPath = useCallback(
+    async (filePath: string, format: ProjectFileFormat): Promise<boolean> => {
+      if (!bridge?.writeFile) return false;
+      const payload =
+        format === 'xlsx'
+          ? serializeProjectToExcelBytes(parameters, floors, calcResult)
+          : serializeProjectToJsonText(parameters, floors);
+      const res = await bridge.writeFile(filePath, payload);
+      if (!res.ok) {
+        onNotify(`Save failed: ${res.error || 'Unknown error'}`, 'error');
+        return false;
+      }
+      return true;
+    },
+    [bridge, parameters, floors, calcResult, onNotify]
+  );
+
+  const handleSaveAs = useCallback(async () => {
+    const defaultFormat: ProjectFileFormat = currentFile?.format ?? 'xlsx';
+    const baseName = currentFile
+      ? currentFile.name.replace(/\.(xlsx|json)$/i, '')
+      : getDefaultProjectBaseName(parameters);
+    const defaultFullName = `${baseName}.${defaultFormat}`;
+
+    // 1. Installed Windows Desktop App (Electron native Save Project As dialog)
+    if (isDesktop && bridge?.showSaveDialog && bridge?.writeFile) {
+      const res = await bridge.showSaveDialog(defaultFullName);
+      if (res.canceled || !res.filePath) return;
+      const format: ProjectFileFormat =
+        res.format ?? getFormatFromFilename(res.filePath) ?? 'xlsx';
+      const ok = await writeToDesktopPath(res.filePath, format);
+      if (ok) {
+        const name = res.name || res.filePath.split(/[/\\]/).pop() || defaultFullName;
+        onMarkFileSaved({ path: res.filePath, name, format });
+        onNotify(`Saved ${name}`, 'success');
+      }
+      return;
+    }
+
+    // 2. Chromium File System Access API (native browser Save dialog when allowed)
+    const picker = (window as WindowWithSavePicker).showSaveFilePicker;
+    if (typeof picker === 'function') {
+      try {
+        const handle = await picker({
+          suggestedName: defaultFullName,
+          types:
+            defaultFormat === 'json'
+              ? [
+                  {
+                    description: 'JSON Project Template (*.json)',
+                    accept: { 'application/json': ['.json'] },
+                  },
+                  {
+                    description: 'Excel Workbook (*.xlsx)',
+                    accept: {
+                      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+                        ['.xlsx'],
+                    },
+                  },
+                ]
+              : [
+                  {
+                    description: 'Excel Workbook (*.xlsx)',
+                    accept: {
+                      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+                        ['.xlsx'],
+                    },
+                  },
+                  {
+                    description: 'JSON Project Template (*.json)',
+                    accept: { 'application/json': ['.json'] },
+                  },
+                ],
+        });
+        const format: ProjectFileFormat =
+          getFormatFromFilename(handle.name) ?? defaultFormat;
+        await writeToBrowserHandle(handle, format);
+        onMarkFileSaved({ handle, name: handle.name, format });
+        onNotify(`Saved ${handle.name}`, 'success');
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        // Blocked in cross-origin preview iframe or unsupported context — fall through to modal
+      }
+    }
+
+    // 3. Clean in-app Save Project As modal fallback
+    setShowSaveAsModal(true);
+  }, [
+    bridge,
+    currentFile,
+    isDesktop,
+    onMarkFileSaved,
+    onNotify,
+    parameters,
+    writeToBrowserHandle,
+    writeToDesktopPath,
+  ]);
+
+  const handleSaveAsModalConfirm = useCallback(
+    (filename: string, format: ProjectFileFormat) => {
+      const normalized = ensureExtension(filename, format);
+      downloadProjectFile(parameters, floors, calcResult, normalized, format);
+      setShowSaveAsModal(false);
+      onMarkFileSaved({ name: normalized, format });
+      onNotify(`Saved ${normalized}`, 'success');
+    },
+    [parameters, floors, calcResult, onMarkFileSaved, onNotify]
+  );
+
+  const handleSave = useCallback(async () => {
+    // New/unsaved project: behave like Microsoft Word and open Save As
+    if (!currentFile) {
+      await handleSaveAs();
+      return;
+    }
+
+    // Existing desktop file path
+    if (isDesktop && currentFile.path && bridge?.writeFile) {
+      const ok = await writeToDesktopPath(currentFile.path, currentFile.format);
+      if (ok) {
+        onMarkFileSaved(currentFile);
+        onNotify(`Saved ${currentFile.name}`, 'success');
+      }
+      return;
+    }
+
+    // Existing browser File System Access handle
+    if (currentFile.handle) {
+      try {
+        await writeToBrowserHandle(currentFile.handle, currentFile.format);
+        onMarkFileSaved(currentFile);
+        onNotify(`Saved ${currentFile.name}`, 'success');
+        return;
+      } catch {
+        // Permission lost or handle invalidated — prompt Save As
+        await handleSaveAs();
+        return;
+      }
+    }
+
+    // Browser modal-fallback file: re-download using remembered name & format
+    downloadProjectFile(
+      parameters,
+      floors,
+      calcResult,
+      currentFile.name,
+      currentFile.format
+    );
+    onMarkFileSaved(currentFile);
+    onNotify(`Saved ${currentFile.name}`, 'success');
+  }, [
+    bridge,
+    calcResult,
+    currentFile,
+    floors,
+    handleSaveAs,
+    isDesktop,
+    onMarkFileSaved,
+    onNotify,
+    parameters,
+    writeToBrowserHandle,
+    writeToDesktopPath,
+  ]);
+
+  const handleTriggerOpenFile = useCallback(async () => {
+    if (isDesktop && bridge?.showOpenDialog) {
+      try {
+        const res = await bridge.showOpenDialog();
+        if (res.canceled || !res.bytes || !res.name) return;
+        const rawBytes = res.bytes;
+        const arrayBuf = rawBytes.buffer.slice(
+          rawBytes.byteOffset,
+          rawBytes.byteOffset + rawBytes.byteLength
+        ) as ArrayBuffer;
+        const file = new File([arrayBuf], res.name);
+        const imported = await importProjectFromExcel(file, parameters);
+        const fmt = getFormatFromFilename(res.name);
+        onImportProject(
+          imported,
+          fmt && res.filePath
+            ? { path: res.filePath, name: res.name, format: fmt }
+            : null
+        );
+        onNotify(
+          `Opened ${res.name} (${imported.floors.length} floors)`,
+          'success'
+        );
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to parse project file.';
+        onNotify(`Import failed: ${msg}`, 'error');
+      }
+      return;
+    }
+
     fileInputRef.current?.click();
-  }, []);
+  }, [bridge, isDesktop, onImportProject, onNotify, parameters]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -224,7 +487,11 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
     if (!file) return;
     try {
       const imported = await importProjectFromExcel(file, parameters);
-      onImportProject(imported);
+      const fmt = getFormatFromFilename(file.name);
+      onImportProject(
+        imported,
+        fmt ? { name: file.name, format: fmt } : null
+      );
       onNotify(
         `Opened ${file.name} (${imported.floors.length} floors)`,
         'success'
@@ -285,16 +552,6 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
     }
   }, [isDesktop, bridge]);
 
-  const handleSaveExcel = useCallback(() => {
-    exportProjectToExcel(parameters, floors, calcResult);
-    onNotify('Saved project workbook (.xlsx).', 'success');
-  }, [parameters, floors, calcResult, onNotify]);
-
-  const handleSaveJson = useCallback(() => {
-    exportProjectToJson(parameters, floors);
-    onNotify('Saved project template (.json).', 'success');
-  }, [parameters, floors, onNotify]);
-
   const handleExportCsv = useCallback(() => {
     exportProjectToCsv(parameters, floors, calcResult);
     onNotify('Exported floor data (.csv).', 'success');
@@ -349,17 +606,22 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
           { type: 'separator', id: 'sep-file-1' },
           {
             type: 'item',
-            id: 'save-xlsx',
-            label: 'Save Project as Excel (.xlsx)',
+            id: 'save',
+            label: 'Save',
             shortcut: 'Ctrl+S',
-            icon: <FileSpreadsheet className="w-3.5 h-3.5" />,
-            onSelect: handleSaveExcel,
+            icon: <Save className="w-3.5 h-3.5" />,
+            onSelect: () => {
+              void handleSave();
+            },
           },
           {
             type: 'item',
-            id: 'save-json',
-            label: 'Save Project as JSON (.json)',
-            onSelect: handleSaveJson,
+            id: 'save-as',
+            label: 'Save As…',
+            shortcut: 'Ctrl+Shift+S',
+            onSelect: () => {
+              void handleSaveAs();
+            },
           },
           {
             type: 'item',
@@ -510,19 +772,6 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
           { type: 'separator', id: 'sep-view-1' },
           {
             type: 'item',
-            id: 'open-lu',
-            label: 'Appliance L.U. Reference…',
-            onSelect: onOpenApplianceUnits,
-          },
-          {
-            type: 'item',
-            id: 'open-specs',
-            label: 'Pipe Specification Tables…',
-            onSelect: onOpenPipeSpecs,
-          },
-          { type: 'separator', id: 'sep-view-2' },
-          {
-            type: 'item',
             id: 'zoom-in',
             label: 'Zoom In',
             shortcut: 'Ctrl++',
@@ -575,12 +824,6 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
         entries: [
           {
             type: 'item',
-            id: 'standards-ref',
-            label: 'BS 6700 / BS EN 806-3 Reference…',
-            onSelect: onOpenApplianceUnits,
-          },
-          {
-            type: 'item',
             id: 'shortcuts',
             label: 'Keyboard Shortcuts…',
             icon: <Keyboard className="w-3.5 h-3.5" />,
@@ -625,17 +868,15 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
       handleExportCsv,
       handleExportPdf,
       handlePrint,
-      handleSaveExcel,
-      handleSaveJson,
+      handleSave,
+      handleSaveAs,
       handleToggleFullscreen,
       handleTriggerOpenFile,
       handleZoom,
       onChangeView,
       onClearFloors,
       onNewProject,
-      onOpenApplianceUnits,
       onOpenDisclaimer,
-      onOpenPipeSpecs,
       onOpenReportPreview,
       onOpenTemplates,
       onRedo,
@@ -709,12 +950,15 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
 
       if (!mod) return;
 
-      if (key === 's' && !e.shiftKey) {
+      if (key === 's' && e.shiftKey) {
         e.preventDefault();
-        handleSaveExcel();
+        void handleSaveAs();
+      } else if (key === 's' && !e.shiftKey) {
+        e.preventDefault();
+        void handleSave();
       } else if (key === 'o' && !e.shiftKey) {
         e.preventDefault();
-        handleTriggerOpenFile();
+        void handleTriggerOpenFile();
       } else if (key === 'n' && !e.shiftKey) {
         e.preventDefault();
         onNewProject();
@@ -758,7 +1002,8 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
     bridge,
     canRedo,
     canUndo,
-    handleSaveExcel,
+    handleSave,
+    handleSaveAs,
     handleToggleFullscreen,
     handleTriggerOpenFile,
     handleZoom,
@@ -770,19 +1015,22 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
     onUndo,
   ]);
 
-  // Close About / Shortcuts / Updates dialogs on Escape
+  // Close dialogs on Escape
   useEffect(() => {
-    if (!showAbout && !showShortcuts && !showUpdates) return;
+    if (!showAbout && !showShortcuts && !showUpdates && !showSaveAsModal) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setShowAbout(false);
         setShowShortcuts(false);
         setShowUpdates(false);
+        setShowSaveAsModal(false);
       }
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [showAbout, showShortcuts, showUpdates]);
+  }, [showAbout, showShortcuts, showUpdates, showSaveAsModal]);
+
+  const activeFileLabel = currentFile?.name ?? parameters.projectName;
 
   return (
     <>
@@ -791,94 +1039,113 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
         role="menubar"
         aria-label="Application Menu Bar"
         data-testid="desktop-menu-bar"
-        className="relative z-40 h-7 bg-[#1a1a1a] text-[#ededed] border-b border-[#0d0d0d] px-2 flex items-center gap-0.5 select-none shrink-0 font-sans text-[12px]"
+        className="relative z-40 h-7 bg-[#1a1a1a] text-[#ededed] border-b border-[#0d0d0d] px-2 flex items-center justify-between gap-4 select-none shrink-0 font-sans text-[12px]"
       >
-        {menus.map((menu) => {
-          const isOpen = openMenuId === menu.id;
-          const visibleEntries = menu.entries.filter(
-            (entry) => !entry.desktopOnly || isDesktop
-          );
-          return (
-            <div key={menu.id} className="relative">
-              <button
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                aria-expanded={isOpen}
-                data-testid={`menubar-${menu.id}`}
-                onClick={() => setOpenMenuId(isOpen ? null : menu.id)}
-                onMouseEnter={() => {
-                  if (openMenuId && openMenuId !== menu.id) {
-                    setOpenMenuId(menu.id);
-                  }
-                }}
-                className={`h-6 px-2.5 text-[12px] leading-none flex items-center transition-colors focus-visible:outline-1 focus-visible:outline-white ${
-                  isOpen
-                    ? 'bg-[#333333] text-white'
-                    : 'text-[#e5e5e5] hover:bg-[#2c2c2c] hover:text-white'
-                }`}
-              >
-                {menu.label}
-              </button>
-
-              {isOpen && (
-                <div
-                  role="menu"
-                  aria-label={`${menu.label} Menu`}
-                  className="absolute left-0 top-full mt-px min-w-[260px] bg-white text-[#121212] border border-[#121212] shadow-2xl py-1 z-50"
-                >
-                  {visibleEntries.map((entry) => {
-                    if (entry.type === 'separator') {
-                      return (
-                        <div
-                          key={entry.id}
-                          role="separator"
-                          className="my-1 h-px bg-[#e0e0e0]"
-                        />
-                      );
+        <div className="flex items-center gap-0.5 shrink-0">
+          {menus.map((menu) => {
+            const isOpen = openMenuId === menu.id;
+            const visibleEntries = menu.entries.filter(
+              (entry) => !entry.desktopOnly || isDesktop
+            );
+            return (
+              <div key={menu.id} className="relative">
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-expanded={isOpen}
+                  data-testid={`menubar-${menu.id}`}
+                  onClick={() => setOpenMenuId(isOpen ? null : menu.id)}
+                  onMouseEnter={() => {
+                    if (openMenuId && openMenuId !== menu.id) {
+                      setOpenMenuId(menu.id);
                     }
-                    return (
-                      <button
-                        key={entry.id}
-                        type="button"
-                        role="menuitem"
-                        disabled={entry.disabled}
-                        data-testid={`menuitem-${entry.id}`}
-                        onClick={() => {
-                          setOpenMenuId(null);
-                          entry.onSelect();
-                        }}
-                        className={`w-full px-2.5 py-1.5 text-left text-[12px] flex items-center justify-between gap-6 transition-colors ${
-                          entry.disabled
-                            ? 'text-[#a3a3a3] cursor-not-allowed'
-                            : entry.danger
-                            ? 'text-[#b91c1c] hover:bg-[#d90000] hover:text-white'
-                            : 'text-[#121212] hover:bg-[#121212] hover:text-white'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
-                            {entry.checked ? (
-                              <Check className="w-3.5 h-3.5" />
-                            ) : (
-                              entry.icon ?? null
-                            )}
+                  }}
+                  className={`h-6 px-2.5 text-[12px] leading-none flex items-center transition-colors focus-visible:outline-1 focus-visible:outline-white ${
+                    isOpen
+                      ? 'bg-[#333333] text-white'
+                      : 'text-[#e5e5e5] hover:bg-[#2c2c2c] hover:text-white'
+                  }`}
+                >
+                  {menu.label}
+                </button>
+
+                {isOpen && (
+                  <div
+                    role="menu"
+                    aria-label={`${menu.label} Menu`}
+                    className="absolute left-0 top-full mt-px min-w-[260px] bg-white text-[#121212] border border-[#121212] shadow-2xl py-1 z-50"
+                  >
+                    {visibleEntries.map((entry) => {
+                      if (entry.type === 'separator') {
+                        return (
+                          <div
+                            key={entry.id}
+                            role="separator"
+                            className="my-1 h-px bg-[#e0e0e0]"
+                          />
+                        );
+                      }
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          role="menuitem"
+                          disabled={entry.disabled}
+                          data-testid={`menuitem-${entry.id}`}
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            entry.onSelect();
+                          }}
+                          className={`w-full px-2.5 py-1.5 text-left text-[12px] flex items-center justify-between gap-6 transition-colors ${
+                            entry.disabled
+                              ? 'text-[#a3a3a3] cursor-not-allowed'
+                              : entry.danger
+                              ? 'text-[#b91c1c] hover:bg-[#d90000] hover:text-white'
+                              : 'text-[#121212] hover:bg-[#121212] hover:text-white'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                              {entry.checked ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                entry.icon ?? null
+                              )}
+                            </span>
+                            <span className="truncate">{entry.label}</span>
                           </span>
-                          <span className="truncate">{entry.label}</span>
-                        </span>
-                        {entry.shortcut && (
-                          <span className="font-mono text-[10px] opacity-65 whitespace-nowrap shrink-0">
-                            {entry.shortcut}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
+                          {entry.shortcut && (
+                            <span className="font-mono text-[10px] opacity-65 whitespace-nowrap shrink-0">
+                              {entry.shortcut}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Active document name (Microsoft Word-style indicator) */}
+        <div
+          title={currentFile?.path || activeFileLabel}
+          data-testid="active-file-indicator"
+          className="hidden sm:flex items-center gap-1.5 font-mono text-[10px] text-[#a3a3a3] truncate min-w-0 pr-1"
+        >
+          <span className="truncate">{activeFileLabel}</span>
+          {isDirty && (
+            <span
+              title="Unsaved changes"
+              className="text-white font-bold shrink-0"
+            >
+              •
+            </span>
+          )}
+        </div>
 
         <input
           ref={fileInputRef}
@@ -889,6 +1156,19 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
           aria-hidden="true"
         />
       </div>
+
+      {/* Save As Fallback Modal (for sandboxed browser preview) */}
+      <SaveAsModal
+        isOpen={showSaveAsModal}
+        defaultBaseName={
+          currentFile
+            ? currentFile.name.replace(/\.(xlsx|json)$/i, '')
+            : getDefaultProjectBaseName(parameters)
+        }
+        defaultFormat={currentFile?.format ?? 'xlsx'}
+        onConfirm={handleSaveAsModalConfirm}
+        onClose={() => setShowSaveAsModal(false)}
+      />
 
       {/* Keyboard Shortcuts Modal */}
       {showShortcuts && (
@@ -998,7 +1278,7 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
                   </div>
                   <div className="font-mono text-[11px] text-[#555555]">
                     Version {appVersion} ·{' '}
-                    {isDesktop ? 'Windows Desktop App' : 'Web / Offline App'}
+                    {isDesktop ? 'Windows Desktop App' : 'Web Preview'}
                   </div>
                 </div>
               </div>
@@ -1024,6 +1304,7 @@ export const DesktopMenuBar: React.FC<DesktopMenuBarProps> = ({
           </div>
         </div>
       )}
+
       {/* Check for Updates Modal */}
       <UpdateModal
         isOpen={showUpdates}

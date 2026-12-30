@@ -805,6 +805,58 @@ export function buildProjectWorkbook(
   return wb;
 }
 
+export type ProjectFileFormat = 'xlsx' | 'json';
+
+export function getDefaultProjectBaseName(parameters: DesignParameters): string {
+  const safeSlug =
+    parameters.projectRef.replace(/[^a-zA-Z0-9_-]/g, '_') || 'HydroDrop';
+  return `${safeSlug}_HydroDrop_Project`;
+}
+
+export function serializeProjectToExcelBytes(
+  parameters: DesignParameters,
+  floors: FloorInputRow[],
+  calcResult?: SystemCalculationResult
+): Uint8Array {
+  const wb = buildProjectWorkbook(parameters, floors, calcResult);
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+  return new Uint8Array(out);
+}
+
+export function serializeProjectToJsonText(
+  parameters: DesignParameters,
+  floors: FloorInputRow[]
+): string {
+  const payload = {
+    exportFormatVersion: '1.0',
+    app: 'HydroDrop Calc',
+    exportedAt: new Date().toISOString(),
+    parameters: cloneParameters(parameters),
+    floors: floors.map(cloneFloorRow),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function downloadProjectFile(
+  parameters: DesignParameters,
+  floors: FloorInputRow[],
+  calcResult: SystemCalculationResult | undefined,
+  filename: string,
+  format: ProjectFileFormat
+): void {
+  if (format === 'xlsx') {
+    const bytes = serializeProjectToExcelBytes(parameters, floors, calcResult);
+    const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    triggerBlobDownload(blob, filename);
+  } else {
+    const text = serializeProjectToJsonText(parameters, floors);
+    const blob = new Blob([text], { type: 'application/json;charset=utf-8;' });
+    triggerBlobDownload(blob, filename);
+  }
+}
+
 /**
  * Export complete HydroDrop Calc project state to a multi-sheet Excel (.xlsx) file
  * suitable for lossless round-trip restoration via `importProjectFromExcel`.
@@ -847,14 +899,8 @@ export function exportProjectToJson(
 ): void {
   const safeSlug =
     parameters.projectRef.replace(/[^a-zA-Z0-9_-]/g, '_') || 'HydroDrop';
-  const payload = {
-    exportFormatVersion: '1.0',
-    app: 'HydroDrop Calc',
-    exportedAt: new Date().toISOString(),
-    parameters: cloneParameters(parameters),
-    floors: floors.map(cloneFloorRow),
-  };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+  const text = serializeProjectToJsonText(parameters, floors);
+  const blob = new Blob([text], {
     type: 'application/json;charset=utf-8;',
   });
   triggerBlobDownload(blob, `${safeSlug}_HydroDrop_Template.json`);

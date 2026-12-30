@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Info, Pencil, RotateCcw, X } from 'lucide-react';
+import { Pencil, RotateCcw, X } from 'lucide-react';
 import { getStandardLabel } from '../data/appliances';
 import {
   DesignParameters,
@@ -24,7 +24,6 @@ interface FooterFormulaBarProps {
   parameters: DesignParameters;
   calcResult: SystemCalculationResult;
   onUpdateParameters: (patch: Partial<DesignParameters>) => void;
-  onOpenDisclaimer: () => void;
 }
 
 type ActiveFooterEditor = 'formula' | 'cavitation' | null;
@@ -33,7 +32,6 @@ export const FooterFormulaBar: React.FC<FooterFormulaBarProps> = ({
   parameters,
   calcResult,
   onUpdateParameters,
-  onOpenDisclaimer,
 }) => {
   const [activeEditor, setActiveEditor] = useState<ActiveFooterEditor>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -237,25 +235,7 @@ export const FooterFormulaBar: React.FC<FooterFormulaBarProps> = ({
   const sample1000 = calculateFlowRateFromLu(1000, parameters.flowFormula, effectiveStandard);
 
   return (
-    <footer className="relative bg-[#121212] text-[#a3a3a3] px-4 lg:px-5 py-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 font-mono text-[10px] tabular-nums shrink-0 border-t border-[#262626]">
-      <div className="flex items-center text-[#d4d4d4]">
-        <button
-          type="button"
-          data-testid="footer-disclaimer-btn"
-          onClick={onOpenDisclaimer}
-          title="View Engineering Notice & Disclaimer"
-          className="group inline-flex items-center gap-1 px-1.5 py-0.5 -ml-1.5 -my-0.5 text-[#d4d4d4] hover:bg-white/10 hover:text-white transition-colors cursor-pointer focus-visible:outline-1 focus-visible:outline-white"
-        >
-          <Info
-            className="w-2.5 h-2.5 shrink-0 opacity-75 group-hover:opacity-100"
-            aria-hidden="true"
-          />
-          <span className="underline decoration-dotted underline-offset-4 decoration-[#737373] group-hover:decoration-white/80">
-            Disclaimer &amp; Terms
-          </span>
-        </button>
-      </div>
-
+    <footer className="relative bg-[#121212] text-[#a3a3a3] px-4 lg:px-5 py-1.5 flex flex-wrap items-center justify-end gap-x-4 gap-y-1 font-mono text-[10px] tabular-nums shrink-0 border-t border-[#262626]">
       <div ref={containerRef} className="relative flex flex-wrap items-center gap-y-1">
         <span className="text-[#a3a3a3]">P_static = H × 0.0981 bar</span>
         <span className="mx-2 text-[#525252]" aria-hidden="true">

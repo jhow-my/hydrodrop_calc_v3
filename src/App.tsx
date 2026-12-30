@@ -38,9 +38,8 @@ import { ReportPreviewModal } from './components/ReportPreviewModal';
 import { BuildingPresetsModal } from './components/BuildingPresetsModal';
 import { FooterFormulaBar } from './components/FooterFormulaBar';
 import { DisclaimerModal } from './components/DisclaimerModal';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { DesktopMenuBar } from './components/DesktopMenuBar';
+import { ActiveProjectFile, DesktopMenuBar } from './components/DesktopMenuBar';
 import {
   acknowledgeDisclaimer,
   hasAcknowledgedDisclaimer,
@@ -86,6 +85,8 @@ export function App() {
   );
   const [toast, setToast] = useState<ToastState | null>(null);
   const [historyMeta, setHistoryMeta] = useState({ canUndo: false, canRedo: false });
+  const [currentFile, setCurrentFile] = useState<ActiveProjectFile | null>(null);
+  const [isDirty, setIsDirty] = useState<boolean>(false);
 
   const toastTimerRef = useRef<number | null>(null);
   const pastRef = useRef<ProjectSnapshot[]>([]);
@@ -96,6 +97,8 @@ export function App() {
     floors: DEFAULT_PRESET.floors.map(cloneFloorRow),
   });
   const lastSerializedRef = useRef<string>('');
+  const lastSavedSerializedRef = useRef<string>('');
+  const markCleanOnNextSerializeRef = useRef<boolean>(false);
   const lastPushTimeRef = useRef<number>(0);
   const skipNextHistoryRef = useRef<boolean>(false);
   const forceHistoryBreakRef = useRef<boolean>(false);
@@ -126,10 +129,22 @@ export function App() {
     const serialized = JSON.stringify({ parameters, floors });
     if (!lastSerializedRef.current) {
       lastSerializedRef.current = serialized;
+      lastSavedSerializedRef.current = serialized;
+      setIsDirty(false);
       return;
     }
     if (serialized === lastSerializedRef.current) {
+      if (markCleanOnNextSerializeRef.current) {
+        markCleanOnNextSerializeRef.current = false;
+        lastSavedSerializedRef.current = serialized;
+        setIsDirty(false);
+      }
       return;
+    }
+
+    if (markCleanOnNextSerializeRef.current) {
+      markCleanOnNextSerializeRef.current = false;
+      lastSavedSerializedRef.current = serialized;
     }
 
     const currentSnapshot: ProjectSnapshot = {
@@ -147,6 +162,7 @@ export function App() {
         canUndo: pastRef.current.length > 0,
         canRedo: futureRef.current.length > 0,
       });
+      setIsDirty(serialized !== lastSavedSerializedRef.current);
       return;
     }
 
@@ -170,6 +186,7 @@ export function App() {
       canUndo: pastRef.current.length > 0,
       canRedo: false,
     });
+    setIsDirty(serialized !== lastSavedSerializedRef.current);
   }, [activePresetId, parameters, floors]);
 
   const handleUndo = useCallback(() => {
@@ -390,6 +407,8 @@ export function App() {
     const found = BUILDING_PRESETS.find((p) => p.id === presetId);
     if (!found) return;
     forceHistoryBreakRef.current = true;
+    markCleanOnNextSerializeRef.current = true;
+    setCurrentFile(null);
     setActivePresetId(found.id);
     setParameters(cloneParameters(found.parameters));
     setFloors(found.floors.map(cloneFloorRow));
@@ -399,6 +418,8 @@ export function App() {
 
   const handleNewProject = useCallback(() => {
     forceHistoryBreakRef.current = true;
+    markCleanOnNextSerializeRef.current = true;
+    setCurrentFile(null);
     setActivePresetId(DEFAULT_PRESET.id);
     setParameters(cloneParameters(DEFAULT_PRESET.parameters));
     setFloors(DEFAULT_PRESET.floors.map(cloneFloorRow));
@@ -417,8 +438,28 @@ export function App() {
     notify('Cleared all floors (Ctrl+Z to undo).', 'info');
   }, [floors.length, notify]);
 
-  const handleImportProject = (imported: ImportedProjectState) => {
+  const handleMarkFileSaved = useCallback(
+    (fileMeta: ActiveProjectFile) => {
+      setCurrentFile(fileMeta);
+      lastSavedSerializedRef.current = JSON.stringify({ parameters, floors });
+      setIsDirty(false);
+    },
+    [parameters, floors]
+  );
+
+  const handleImportProject = (
+    imported: ImportedProjectState,
+    fileMeta: ActiveProjectFile | null = null
+  ) => {
     forceHistoryBreakRef.current = true;
+    setCurrentFile(fileMeta);
+    if (fileMeta) {
+      markCleanOnNextSerializeRef.current = true;
+    } else {
+      markCleanOnNextSerializeRef.current = false;
+      lastSavedSerializedRef.current = '';
+      setIsDirty(true);
+    }
     setActivePresetId(CUSTOM_PRESET_ID);
     setParameters(cloneParameters(imported.parameters));
     setFloors(imported.floors.map(cloneFloorRow));
@@ -549,23 +590,24 @@ export function App() {
         parameters={parameters}
         floors={floors}
         calcResult={calcResult}
+        currentFile={currentFile}
+        isDirty={isDirty}
         canUndo={historyMeta.canUndo}
         canRedo={historyMeta.canRedo}
         onChangeView={setActiveView}
         onNewProject={handleNewProject}
         onOpenTemplates={() => setIsPresetsOpen(true)}
         onImportProject={handleImportProject}
+        onMarkFileSaved={handleMarkFileSaved}
         onClearFloors={handleClearFloors}
         onUndo={handleUndo}
         onRedo={handleRedo}
-        onOpenApplianceUnits={() => setIsApplianceUnitsOpen(true)}
-        onOpenPipeSpecs={() => setIsSpecsOpen(true)}
         onOpenReportPreview={() => setIsPreviewOpen(true)}
         onOpenDisclaimer={handleOpenDisclaimer}
         onNotify={notify}
       />
 
-      {/* Strict 3-Zone Top Navigation Bar */}
+      {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 flex items-center justify-between gap-8 px-4 lg:px-5 py-2.5 bg-white border-b-2 border-[#121212] shrink-0">
         {/* Zone 1: Single Brand Wordmark */}
         <a
@@ -602,31 +644,6 @@ export function App() {
             );
           })}
         </nav>
-
-        {/* Zone 3: Primary Actions */}
-        <div className="flex items-center gap-2 shrink-0">
-          <PWAInstallButton />
-          <button
-            type="button"
-            onClick={() => setIsPresetsOpen(true)}
-            title={
-              activePresetId === 'custom'
-                ? 'Building Templates (Active: Custom)'
-                : 'Building Templates & Project Import/Export'
-            }
-            data-testid="open-presets-btn"
-            className="px-3.5 py-2 bg-[#121212] hover:bg-[#2a2a2a] text-white font-display text-[11px] font-bold uppercase tracking-[0.06em] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#121212]"
-          >
-            Templates
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsPreviewOpen(true)}
-            className="px-3.5 py-2 bg-[#121212] hover:bg-[#2a2a2a] text-white font-display text-[11px] font-bold uppercase tracking-[0.06em] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#121212]"
-          >
-            Preview Report
-          </button>
-        </div>
       </header>
 
       {/* Mobile View Switcher (visible below md) */}
@@ -729,7 +746,6 @@ export function App() {
         parameters={parameters}
         calcResult={calcResult}
         onUpdateParameters={handleUpdateParameters}
-        onOpenDisclaimer={handleOpenDisclaimer}
       />
 
       {/* Building Presets Selection & Project Import/Export Modal */}
@@ -740,7 +756,18 @@ export function App() {
         floors={floors}
         calcResult={calcResult}
         onSelectPreset={handleSelectPreset}
-        onImportProject={handleImportProject}
+        onImportProject={(imported, fileName) => {
+          const lower = fileName.toLowerCase();
+          const format = lower.endsWith('.json')
+            ? 'json'
+            : lower.endsWith('.xlsx')
+            ? 'xlsx'
+            : null;
+          handleImportProject(
+            imported,
+            format ? { name: fileName, format } : null
+          );
+        }}
         onClose={() => setIsPresetsOpen(false)}
       />
 
